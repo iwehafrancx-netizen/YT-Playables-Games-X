@@ -2,12 +2,12 @@ import { ARROW_G } from './arrows.js';
 
 const D2R = Math.PI / 180;
 
-/** Low-arc launch angle that lands at `dx` across and `dy` up at `speed`; null if out of reach. */
-export function solve(dx, dy, speed) {
+/** Launch angle that lands at `dx` across and `dy` up at `speed` (the low arc, or the lob with `high`); null if out of reach. */
+export function solve(dx, dy, speed, high = false) {
   const v2 = speed * speed;
   const disc = v2 * v2 - ARROW_G * (ARROW_G * dx * dx + 2 * dy * v2);
   if (disc < 0) return null;
-  return Math.atan2(v2 - Math.sqrt(disc), ARROW_G * dx);
+  return Math.atan2(v2 + (high ? 1 : -1) * Math.sqrt(disc), ARROW_G * dx);
 }
 
 /**
@@ -24,8 +24,12 @@ export class Brain {
     this.seen = new WeakSet();
   }
 
-  /** Called every frame; `shoot(archer)` fires the archer's arrow(s) at its current aim. */
-  think(archer, target, dt, shoot) {
+  /**
+   * Called every frame; `shoot(archer)` fires the archer's arrow(s) at its
+   * current aim, and `clear(archer, angle, speed)` says whether a shot gets
+   * past the scenery.
+   */
+  think(archer, target, dt, shoot, clear) {
     const def = this.def;
     if (!archer.canShoot || !target?.alive) {
       archer.draw = 0;
@@ -41,7 +45,11 @@ export class Brain {
       const from = archer.muzzle();
       const aimHead = this.rand() < 0.25;
       const to = aimHead ? target.headPos() : target.chest();
-      const ideal = solve(Math.abs(to.x - from.x), to.y - from.y, def.speed) ?? 40 * D2R;
+      const dx = Math.abs(to.x - from.x);
+      const dy = to.y - from.y;
+      let ideal = solve(dx, dy, def.speed) ?? 40 * D2R;
+      // Something in the way of the flat shot: lob it over instead.
+      if (!clear(archer, ideal, def.speed)) ideal = solve(dx, dy, def.speed, true) ?? ideal;
       this.goal = ideal + (this.rand() - 0.5) * 2 * def.err;
       this.from = archer.angle;
       this.state = 'draw';

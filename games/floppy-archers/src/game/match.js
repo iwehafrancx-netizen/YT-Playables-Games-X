@@ -277,6 +277,22 @@ export class Match {
     archer.ragdoll.push(-archer.side * 0.8, 0, [3, 4]);
   }
 
+  /** Would a shot at `angle` and `speed` from this archer get past the hanging crates? */
+  shotClear(archer, angle, speed) {
+    const crates = this.solids.filter((s) => s.kind === 'crate');
+    if (!crates.length) return true;
+    const m = archer.muzzle();
+    const vx = Math.cos(angle) * archer.side * speed;
+    const vy = Math.sin(angle) * speed;
+    for (let t = 0.03; t < 3; t += 0.03) {
+      const x = m.x + vx * t;
+      const y = m.y + vy * t - 0.5 * ARROW_G * t * t;
+      if (y < 0) return true;
+      for (const c of crates) if (x > c.x - 0.1 && x < c.x + c.w + 0.1 && y > c.y - 0.1 && y < c.y + c.h + 0.1) return false;
+    }
+    return true;
+  }
+
   // ---------- hits ----------
 
   onArrowHit(a, target, bone, t) {
@@ -535,7 +551,7 @@ export class Match {
     }
     if (a.brain && this.phase === 'play') {
       const target = this.mode === 'solo' ? this.player : this.sides.find((s) => s !== a);
-      a.brain.think(a, target, dt, (x) => this.foeShoot(x));
+      a.brain.think(a, target, dt, (x) => this.foeShoot(x), (x, ang, speed) => this.shotClear(x, ang, speed));
       if (a.brain.dodge(a, this.arrows.flying)) this.audio.jump(false);
     }
     // Landing from a drop-in or a big jump.

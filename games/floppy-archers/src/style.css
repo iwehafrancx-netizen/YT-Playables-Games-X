@@ -633,13 +633,13 @@ button:focus-visible {
   font-size: 34px;
 }
 
-.panel .small {
+.panel p.small {
   color: var(--muted);
   font-size: 14px;
   margin: 14px 0;
 }
 
-.panel .small svg {
+.panel p.small svg {
   color: var(--yellow);
   vertical-align: -2px;
 }
