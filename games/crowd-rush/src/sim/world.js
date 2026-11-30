@@ -3,7 +3,8 @@ import { COLORS, BOT_NAMES, POWERUPS, MODES } from './data.js';
 
 const CAP = 2600; // most people the city ever holds
 const HASH = 1.5; // spatial hash cell, metres
-const SPACE = 0.62; // how close two people stand
+const SPACE = 0.66; // how close two people stand
+const SPREAD = 6; // how hard crowded people step apart
 const TOUCH = 0.8; // how close counts as bumping into someone
 const MAGNET = 2.6;
 const LEADER_SPEED = 7;
@@ -42,6 +43,8 @@ export class World {
     this.phase = new Float32Array(CAP); // running animation
     this.nav = new Int16Array(CAP).fill(-1); // trail point a stuck member heads for
     this.navT = new Float32Array(CAP);
+    this.sepX = new Float32Array(CAP); // how hard the neighbours are pushing, this step
+    this.sepZ = new Float32Array(CAP);
     this.free = [];
     for (let i = CAP - 1; i >= 0; i--) this.free.push(i);
     this.count = 0;
@@ -168,9 +171,10 @@ export class World {
       c.shield = Math.max(0, c.shield - dt);
     }
     this.moveLeaders(dt);
+    this.buildHash();
+    this.spacing();
     this.movePeople(dt);
     this.buildHash();
-    this.separate();
     this.contacts();
     this.respawn(dt);
     this.stepPowerups(dt);
@@ -183,7 +187,10 @@ export class World {
       if (!c.alive) continue;
       const i = c.leader;
       const len = Math.hypot(c.dirX, c.dirZ);
-      const sp = (c.human ? LEADER_SPEED : LEADER_SPEED * 0.94) * (c.speed > 0 ? 1.45 : 1);
+      // Bots are a touch slower than the player, and slower still while chasing,
+      // so running away always works.
+      const bot = c.ai.mood === 'chase' ? 0.86 : 0.94;
+      const sp = (c.human ? LEADER_SPEED : LEADER_SPEED * bot) * (c.speed > 0 ? 1.45 : 1);
       const k = len > 0.05 ? Math.min(1, len) : 0;
       const tx = k ? (c.dirX / len) * sp * k : 0;
       const tz = k ? (c.dirZ / len) * sp * k : 0;
@@ -207,7 +214,7 @@ export class World {
   movePeople(dt) {
     const city = this.city;
     const p = { x: 0, z: 0 };
-    const blend = 1 - Math.exp(-dt * 6);
+    const blend = 1 - Math.exp(-dt * 7);
     for (let i = 0; i < CAP; i++) {
       if (!this.alive[i]) continue;
       this.pop[i] = Math.max(0, this.pop[i] - dt);
@@ -220,10 +227,9 @@ export class World {
           this.animate(i, dt);
           continue;
         }
-        let gx = this.x[c.leader];
-        let gz = this.z[c.leader];
-        let dx = gx - this.x[i];
-        let dz = gz - this.z[i];
+        const L = c.leader;
+        let dx = this.x[L] - this.x[i];
+        let dz = this.z[L] - this.z[i];
         let d = Math.hypot(dx, dz);
         // Lost behind a building? Head for the leader's breadcrumbs instead.
         this.navT[i] -= dt;
@@ -232,19 +238,27 @@ export class World {
           this.nav[i] = d > 2 && !city.clear(this.x[i], this.z[i], dx / d, dz / d, Math.min(d, 12)) ? this.findCrumb(c, i) : -1;
         }
         const crumb = this.nav[i] >= 0 ? c.trail[this.nav[i]] : null;
+        const sp = (c.speed > 0 ? 1.45 : 1) * MEMBER_SPEED;
         if (crumb) {
-          gx = crumb.x;
-          gz = crumb.z;
-          dx = gx - this.x[i];
-          dz = gz - this.z[i];
+          dx = crumb.x - this.x[i];
+          dz = crumb.z - this.z[i];
           d = Math.hypot(dx, dz);
           if (d < 1.2 && this.nav[i] < c.trail.length - 1) this.nav[i]++;
+          tx = (dx / (d || 1)) * sp;
+          tz = (dz / (d || 1)) * sp;
+        } else {
+          // Move with the leader, and drift in towards him: fast from far away,
+          // gently once inside the pack, so the crowd settles into one blob.
+          const pack = 0.36 * Math.sqrt(c.size) + 0.5;
+          const pull = d > pack ? Math.min(sp, (d - pack * 0.6) * 2.2) : d * 0.5;
+          tx = this.vx[L] + (d > 0.01 ? (dx / d) * pull : 0);
+          tz = this.vz[L] + (d > 0.01 ? (dz / d) * pull : 0);
+          const l = Math.hypot(tx, tz);
+          if (l > sp) {
+            tx *= sp / l;
+            tz *= sp / l;
+          }
         }
-        const sp = (c.speed > 0 ? 1.45 : 1) * MEMBER_SPEED;
-        // Everyone presses in on the leader; spacing keeps them a packed blob.
-        const want = crumb ? sp : Math.min(sp, Math.max(0, d - 0.7) * 2.4);
-        tx = d > 0.01 ? (dx / d) * want : 0;
-        tz = d > 0.01 ? (dz / d) * want : 0;
       } else {
         // Wandering grey people.
         this.wanderT[i] -= dt;
@@ -253,13 +267,19 @@ export class World {
           this.heading[i] = this.rand() * Math.PI * 2;
         }
         const walk = this.wanderT[i] > 1.2 ? WANDER_SPEED : 0;
-        tx = Math.cos(this.heading[i]) * walk;
-        tz = Math.sin(this.heading[i]) * walk;
+        tx = Math.sin(this.heading[i]) * walk;
+        tz = Math.cos(this.heading[i]) * walk;
       }
+      // Neighbours nudge each other apart.
+      tx += this.sepX[i] * SPREAD;
+      tz += this.sepZ[i] * SPREAD;
+      // Too little to bother with: stand still rather than shuffle on the spot.
+      if (tx * tx + tz * tz < 0.36) tx = tz = 0;
       this.vx[i] += (tx - this.vx[i]) * blend;
       this.vz[i] += (tz - this.vz[i]) * blend;
       p.x = this.x[i] + this.vx[i] * dt;
       p.z = this.z[i] + this.vz[i] * dt;
+      // Nobody walks through a wall, whatever pushed them.
       if (city.pushOut(p, 0.3) && o < 0) this.heading[i] += Math.PI * (0.5 + this.rand());
       this.x[i] = p.x;
       this.z[i] = p.z;
@@ -269,7 +289,8 @@ export class World {
 
   animate(i, dt) {
     const s = Math.hypot(this.vx[i], this.vz[i]);
-    this.phase[i] += dt * (2 + s * 2.2);
+    // Legs only move while walking; standing still, they stand still.
+    if (s > 0.25) this.phase[i] += dt * (1.5 + s * 2.1);
     if (s > 0.3) {
       const want = Math.atan2(this.vx[i], this.vz[i]);
       let d = want - this.heading[i];
@@ -342,24 +363,27 @@ export class World {
     return n;
   }
 
-  /** Nobody stands inside anybody else. */
-  separate() {
+  /**
+   * How hard each person's neighbours push them away, as a velocity nudge
+   * used by movePeople. Leaders don't get pushed: the crowd makes way.
+   */
+  spacing() {
+    this.sepX.fill(0);
+    this.sepZ.fill(0);
     for (let i = 0; i < CAP; i++) {
       if (!this.alive[i]) continue;
-      const lead = this.owner[i] >= 0 && this.crowds[this.owner[i]].leader === i;
+      const o = this.owner[i];
+      if (o >= 0 && this.crowds[o].leader === i) continue;
+      let sx = 0;
+      let sz = 0;
       this.near(i, SPACE, (j, dx, dz) => {
-        if (j < i) return;
         const d = Math.hypot(dx, dz) || 0.01;
-        const push = ((SPACE - d) / d) * 0.5;
-        const leadJ = this.owner[j] >= 0 && this.crowds[this.owner[j]].leader === j;
-        // Leaders shove through; followers make way.
-        const wi = lead ? 0.1 : leadJ ? 0.9 : 0.5;
-        const wj = 1 - wi;
-        this.x[i] -= dx * push * wi * 2;
-        this.z[i] -= dz * push * wi * 2;
-        this.x[j] += dx * push * wj * 2;
-        this.z[j] += dz * push * wj * 2;
+        const k = (SPACE - d) / SPACE / d;
+        sx -= dx * k;
+        sz -= dz * k;
       });
+      this.sepX[i] = sx;
+      this.sepZ[i] = sz;
     }
   }
 

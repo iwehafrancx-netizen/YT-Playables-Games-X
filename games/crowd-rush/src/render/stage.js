@@ -89,9 +89,11 @@ export class Stage {
 
   /** Eases the camera towards a spot above (x, z), far enough back for a crowd of `size`. */
   follow(x, z, size, dt, snap = false) {
-    const back = (this.portrait ? 21 : 17) + Math.sqrt(size) * (this.portrait ? 2.1 : 1.7);
+    // Close in on a small crowd; pull back slowly as it grows.
+    const back = (this.portrait ? 13 : 10.5) + Math.sqrt(size) * (this.portrait ? 1.35 : 1.15);
     this.look.set(x, 0, z);
-    _v.set(x, back, z + back * 0.62);
+    // Steep, nearly top-down, so buildings rarely get between you and your crowd.
+    _v.set(x, back, z + back * 0.42);
     if (snap) this.camPos.copy(_v);
     else this.camPos.lerp(_v, 1 - Math.exp(-dt * 4));
     const k = snap ? 1 : 1 - Math.exp(-dt * 6);

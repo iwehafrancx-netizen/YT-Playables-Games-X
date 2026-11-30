@@ -1,6 +1,12 @@
 // The rival crowds. Each picks a goal a few times a second (run from anything
 // bigger nearby, chase anything smaller, grab a power-up, or head for the
 // thickest knot of grey people) and steers round buildings to get there.
+// A chase never lasts long: after a few seconds a bot gives up on that crowd
+// for a while, so a player who keeps running gets away.
+
+const CHASE_TIME = 4; // seconds before a bot loses interest
+const CHASE_HUMAN_TIME = 2.8;
+const COOLDOWN = 7; // seconds before it will chase the same crowd again
 
 const TRY = [0, 0.45, -0.45, 0.9, -0.9, 1.4, -1.4, 2.1, -2.1, Math.PI];
 
@@ -12,7 +18,7 @@ export function think(world, c, dt) {
   ai.t -= dt;
   ai.roamT = (ai.roamT ?? 0) - dt;
   if (ai.t <= 0) {
-    ai.t = 0.2 + world.rand() * 0.25;
+    ai.t = ai.t0 = 0.2 + world.rand() * 0.25;
     decide(world, c, x, z);
   }
   let dx = ai.tx - x;
@@ -59,7 +65,7 @@ function decide(world, c, x, z) {
     if (o.size > c.size * 1.05 && d < td) {
       threat = o;
       td = d;
-    } else if (o.size < c.size * 0.85 && o.shield <= 0 && d < pd) {
+    } else if (o.size < c.size * 0.85 && o.shield <= 0 && d < pd && d < (o.human ? 14 : reach) && !bored(world, ai, o)) {
       prey = o;
       pd = d;
     }
@@ -75,11 +81,21 @@ function decide(world, c, x, z) {
     return;
   }
   if (prey) {
-    ai.tx = world.x[prey.leader];
-    ai.tz = world.z[prey.leader];
-    ai.mood = 'chase';
-    return;
-  }
+    if (ai.prey !== prey.id) {
+      ai.prey = prey.id;
+      ai.chaseT = 0;
+    }
+    ai.chaseT += ai.t0 ?? 0.3;
+    if (ai.chaseT > (prey.human ? CHASE_HUMAN_TIME : CHASE_TIME)) {
+      (ai.ignore ??= {})[prey.id] = world.time + COOLDOWN;
+      ai.prey = -1;
+    } else {
+      ai.tx = world.x[prey.leader];
+      ai.tz = world.z[prey.leader];
+      ai.mood = 'chase';
+      return;
+    }
+  } else ai.prey = -1;
   for (const p of world.powerups) {
     if (Math.hypot(p.x - x, p.z - z) < 14) {
       ai.tx = p.x;
@@ -105,4 +121,9 @@ function decide(world, c, x, z) {
     ai.mood = 'roam';
     ai.roamT = 4 + world.rand() * 4;
   }
+}
+
+/** Has this bot recently given up on chasing `o`? */
+function bored(world, ai, o) {
+  return (ai.ignore?.[o.id] ?? 0) > world.time;
 }

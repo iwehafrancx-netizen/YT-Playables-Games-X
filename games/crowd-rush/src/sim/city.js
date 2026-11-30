@@ -60,7 +60,7 @@ export class City {
     const zs = splitZ ? [[z0, (z0 + z1) / 2 - alley / 2], [(z0 + z1) / 2 + alley / 2, z1]] : [[z0, z1]];
     for (const [ax, bx] of xs) {
       for (const [az, bz] of zs) {
-        const h = short ? 4 + rand() * 6 : 6 + rand() * rand() * 30;
+        const h = short ? 4 + rand() * 6 : 6 + rand() * rand() * 20;
         this.buildings.push({ x0: ax, z0: az, x1: bx, z1: bz, h, tint: Math.floor(rand() * this.level.buildings.length) });
       }
     }

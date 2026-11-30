@@ -2,17 +2,51 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { NEUTRAL, POWERUPS } from '../sim/data.js';
 
-const HIP = 0.44;
+// Proportions of one person, in metres, standing at the origin facing +z.
+const HIP = 0.58;
+const SHOULDER = 1.1;
+const SHOULDER_X = 0.29;
+const HIP_X = 0.11;
+const HEAD_Y = 1.4;
 const LEADER_SCALE = 1.35;
 
-/** One person, facing +z: a rounded body and a round head. */
+/** Torso and head in one piece; arms and legs are separate so they can swing. */
 function bodyGeometry() {
-  const body = new THREE.CapsuleGeometry(0.25, 0.36, 4, 10).translate(0, 0.72, 0);
-  const head = new THREE.SphereGeometry(0.22, 12, 10).translate(0, 1.27, 0);
+  const body = new THREE.CapsuleGeometry(0.23, 0.34, 4, 12).translate(0, 0.88, 0);
+  const head = new THREE.SphereGeometry(0.22, 14, 10).translate(0, HEAD_Y, 0);
   const g = mergeGeometries([body.toNonIndexed(), head.toNonIndexed()]);
   body.dispose();
   head.dispose();
   return g;
+}
+
+/**
+ * Writes a 4x4 matrix (column-major, at `o` in `e`) for yaw `h`, then pitch
+ * `a`, then roll `b`, uniform scale `s`, placed at (px, py, pz).
+ */
+function writeMatrix(e, o, h, a, b, s, px, py, pz) {
+  const c = Math.cos(h);
+  const sn = Math.sin(h);
+  const ca = Math.cos(a);
+  const sa = Math.sin(a);
+  const cb = Math.cos(b);
+  const sb = Math.sin(b);
+  e[o] = (c * cb + sn * sa * sb) * s;
+  e[o + 1] = ca * sb * s;
+  e[o + 2] = (-sn * cb + c * sa * sb) * s;
+  e[o + 3] = 0;
+  e[o + 4] = (-c * sb + sn * sa * cb) * s;
+  e[o + 5] = ca * cb * s;
+  e[o + 6] = (sn * sb + c * sa * cb) * s;
+  e[o + 7] = 0;
+  e[o + 8] = sn * ca * s;
+  e[o + 9] = -sa * s;
+  e[o + 10] = c * ca * s;
+  e[o + 11] = 0;
+  e[o + 12] = px;
+  e[o + 13] = py;
+  e[o + 14] = pz;
+  e[o + 15] = 1;
 }
 
 /** A leader's hat, sitting on a head at the origin. */
@@ -71,11 +105,14 @@ export class PeopleView {
     const cap = world.x.length;
     this.cap = cap;
     this.bodyGeo = bodyGeometry();
-    this.legGeo = new THREE.CapsuleGeometry(0.1, 0.24, 3, 6).translate(0, -0.22, 0);
+    // Limbs hang down from their joint, so swinging them is a rotation about the origin.
+    this.legGeo = new THREE.CapsuleGeometry(0.1, 0.38, 3, 8).translate(0, -0.27, 0);
+    this.armGeo = new THREE.CapsuleGeometry(0.075, 0.36, 3, 8).translate(0, -0.24, 0);
     this.mat = new THREE.MeshLambertMaterial();
     this.bodies = new THREE.InstancedMesh(this.bodyGeo, this.mat, cap);
     this.legs = new THREE.InstancedMesh(this.legGeo, this.mat, cap * 2);
-    for (const m of [this.bodies, this.legs]) {
+    this.arms = new THREE.InstancedMesh(this.armGeo, this.mat, cap * 2);
+    for (const m of [this.bodies, this.legs, this.arms]) {
       m.frustumCulled = false;
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.setColorAt(0, new THREE.Color());
@@ -83,7 +120,14 @@ export class PeopleView {
     }
     this.shown = new Int16Array(cap).fill(-99);
     this.group = new THREE.Group();
-    this.group.add(this.bodies, this.legs);
+    // Anyone behind a building shows through it as a see-through silhouette.
+    this.ghostMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5, depthFunc: THREE.GreaterDepth, depthWrite: false });
+    this.ghost = new THREE.InstancedMesh(this.bodyGeo, this.ghostMat, cap);
+    this.ghost.instanceMatrix = this.bodies.instanceMatrix;
+    this.ghost.instanceColor = this.bodies.instanceColor;
+    this.ghost.frustumCulled = false;
+    this.ghost.renderOrder = 2;
+    this.group.add(this.bodies, this.legs, this.arms, this.ghost);
     this.leaders = world.crowds.map((c) => this.leaderKit(c));
     this.powerMeshes = new Map();
     stage.scene.add(this.group);
@@ -93,7 +137,6 @@ export class PeopleView {
   leaderKit(c) {
     const g = new THREE.Group();
     const hat = makeHat(c.hat);
-    hat.position.y = 1.27 + 0.18;
     g.add(hat);
     let ring = null;
     if (c.human) {
@@ -124,6 +167,7 @@ export class PeopleView {
     const w = this.world;
     const be = this.bodies.instanceMatrix.array;
     const le = this.legs.instanceMatrix.array;
+    const ae = this.arms.instanceMatrix.array;
     let recolor = false;
     for (let i = 0; i < this.cap; i++) {
       const o = i * 16;
@@ -131,80 +175,57 @@ export class PeopleView {
         if (be[o + 15] !== 0) {
           be.fill(0, o, o + 16);
           le.fill(0, o * 2, o * 2 + 32);
+          ae.fill(0, o * 2, o * 2 + 32);
         }
         continue;
       }
       const owner = w.owner[i];
       const crowd = owner >= 0 ? w.crowds[owner] : null;
-      const leader = crowd && crowd.leader === i;
-      let s = leader ? LEADER_SCALE : 1;
+      let s = crowd && crowd.leader === i ? LEADER_SCALE : 1;
       const pop = w.pop[i];
-      if (pop > 0) s *= 1 + Math.sin((pop / 0.35) * Math.PI) * 0.45;
-      const sp = Math.min(1, Math.hypot(w.vx[i], w.vz[i]) / 3);
+      if (pop > 0) s *= 1 + Math.sin((pop / 0.35) * Math.PI) * 0.4;
+      const sp = Math.min(1, Math.hypot(w.vx[i], w.vz[i]) / 4);
       const ph = w.phase[i];
-      const bob = Math.abs(Math.sin(ph)) * 0.09 * sp;
+      const swing = Math.sin(ph);
+      const bob = Math.abs(Math.cos(ph)) * 0.07 * sp;
+      const lean = 0.16 * sp; // leans into the run
       const h = w.heading[i];
       const c = Math.cos(h);
       const sn = Math.sin(h);
       const x = w.x[i];
       const z = w.z[i];
-      // Body: yaw, uniform scale, a hop with every step.
-      be[o] = c * s;
-      be[o + 1] = 0;
-      be[o + 2] = -sn * s;
-      be[o + 3] = 0;
-      be[o + 4] = 0;
-      be[o + 5] = s;
-      be[o + 6] = 0;
-      be[o + 7] = 0;
-      be[o + 8] = sn * s;
-      be[o + 9] = 0;
-      be[o + 10] = c * s;
-      be[o + 11] = 0;
-      be[o + 12] = x;
-      be[o + 13] = bob * s;
-      be[o + 14] = z;
-      be[o + 15] = 1;
-      // Legs swing from the hip, opposite each other.
+      const y = bob * s;
+      // The body tips forward about the hips.
+      const sl = Math.sin(lean);
+      const cl = Math.cos(lean);
+      const hip = HIP * s;
+      writeMatrix(be, o, h, lean, 0, s, x - sn * sl * hip, y + hip - cl * hip, z - c * sl * hip);
+      // Legs swing from the hips, arms from the shoulders, opposite each other.
       for (let k = 0; k < 2; k++) {
         const side = k ? -1 : 1;
-        const a = Math.sin(ph) * 0.8 * sp * side;
-        const ca = Math.cos(a);
-        const sa = Math.sin(a);
         const q = o * 2 + k * 16;
-        const hx = side * 0.12 * s;
-        le[q] = c * s;
-        le[q + 1] = 0;
-        le[q + 2] = -sn * s;
-        le[q + 3] = 0;
-        le[q + 4] = sn * sa * s;
-        le[q + 5] = ca * s;
-        le[q + 6] = c * sa * s;
-        le[q + 7] = 0;
-        le[q + 8] = sn * ca * s;
-        le[q + 9] = -sa * s;
-        le[q + 10] = c * ca * s;
-        le[q + 11] = 0;
-        le[q + 12] = x + c * hx;
-        le[q + 13] = (HIP + bob) * s;
-        le[q + 14] = z - sn * hx;
-        le[q + 15] = 1;
+        const lx = side * HIP_X * s;
+        writeMatrix(le, q, h, swing * 0.9 * sp * side, 0, s, x + c * lx, y + hip, z - sn * lx);
+        // Shoulder position on the leaning body.
+        const ax = side * SHOULDER_X * s;
+        const ay = (SHOULDER - HIP) * s;
+        writeMatrix(ae, q, h, -swing * 0.85 * sp * side + lean, side * 0.12, s, x + c * ax + sn * sl * ay, y + hip + cl * ay, z - sn * ax + c * sl * ay);
       }
       if (this.shown[i] !== owner) {
         this.shown[i] = owner;
         const col = this.colorOf(owner);
         const leg = this.colors.get(`leg${owner}`);
         this.bodies.setColorAt(i, col);
+        this.arms.setColorAt(i * 2, col);
+        this.arms.setColorAt(i * 2 + 1, col);
         this.legs.setColorAt(i * 2, leg);
         this.legs.setColorAt(i * 2 + 1, leg);
         recolor = true;
       }
     }
-    this.bodies.instanceMatrix.needsUpdate = true;
-    this.legs.instanceMatrix.needsUpdate = true;
-    if (recolor) {
-      this.bodies.instanceColor.needsUpdate = true;
-      this.legs.instanceColor.needsUpdate = true;
+    for (const m of [this.bodies, this.legs, this.arms]) {
+      m.instanceMatrix.needsUpdate = true;
+      if (recolor) m.instanceColor.needsUpdate = true;
     }
     this.updateLeaders(time);
     this.updatePowerups(time);
@@ -217,12 +238,16 @@ export class PeopleView {
       kit.g.visible = c.alive;
       if (!c.alive) return;
       const i = c.leader;
-      const sp = Math.min(1, Math.hypot(w.vx[i], w.vz[i]) / 3);
-      const bob = Math.abs(Math.sin(w.phase[i])) * 0.09 * sp;
+      const sp = Math.min(1, Math.hypot(w.vx[i], w.vz[i]) / 4);
+      const bob = Math.abs(Math.cos(w.phase[i])) * 0.07 * sp;
+      const lean = 0.16 * sp;
+      const h = w.heading[i];
       kit.g.position.set(w.x[i], bob * LEADER_SCALE, w.z[i]);
-      kit.hat.rotation.y = w.heading[i];
+      // The hat rides on the head, which tips forward with the body.
+      const up = (HEAD_Y + 0.17 - HIP) * LEADER_SCALE;
+      kit.hat.position.set(Math.sin(h) * Math.sin(lean) * up, HIP * LEADER_SCALE + Math.cos(lean) * up, Math.cos(h) * Math.sin(lean) * up);
+      kit.hat.rotation.set(lean, h, 0, 'YXZ');
       kit.hat.scale.setScalar(LEADER_SCALE);
-      kit.hat.position.y = (1.27 + 0.18) * LEADER_SCALE;
       if (kit.ring) kit.ring.material.opacity = 0.6 + 0.3 * Math.sin(time * 5);
       kit.shield.visible = c.shield > 0;
       kit.shield.scale.setScalar(1 + Math.sqrt(c.size) * 0.18);
@@ -274,15 +299,18 @@ export class PeopleView {
   dispose() {
     this.group.removeFromParent();
     this.group.traverse((o) => {
-      if (o.isMesh && o !== this.bodies && o !== this.legs) {
+      if (o.isMesh && !o.isInstancedMesh) {
         o.geometry.dispose();
         o.material.dispose();
       }
     });
     this.bodyGeo.dispose();
     this.legGeo.dispose();
+    this.armGeo.dispose();
     this.mat.dispose();
+    this.ghostMat.dispose();
     this.bodies.dispose();
     this.legs.dispose();
+    this.arms.dispose();
   }
 }
